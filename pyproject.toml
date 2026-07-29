@@ -1,0 +1,13 @@
+[project]
+name = "telemetryhud"
+version = "0.1.0"
+description = "Telemetry Hud is a AI based tool to show what happens inside of a AI model"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "accelerate>=1.14.0",
+    "fastapi>=0.140.13",
+    "torch>=2.13.0",
+    "transformers>=5.14.1",
+    "uvicorn>=0.51.0",
+]

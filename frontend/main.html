@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#070a12">
+  <title>TelemetryHUD</title>
+  <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+</head>
+<body class="min-h-screen overflow-x-hidden bg-[#070a12] font-sans text-slate-200 antialiased selection:bg-cyan-400/25 selection:text-white">
+  <canvas id="matrix-rain" aria-hidden="true" class="pointer-events-none fixed inset-0 h-full w-full opacity-[.035]"></canvas>
+  <div aria-hidden="true" class="pointer-events-none fixed inset-0 bg-[radial-gradient(circle_at_20%_0%,rgba(34,211,238,.10),transparent_30%),radial-gradient(circle_at_85%_20%,rgba(139,92,246,.09),transparent_28%),linear-gradient(to_bottom,#070a12,#090d18)]"></div>
+  <div aria-hidden="true" class="pointer-events-none fixed inset-0 opacity-[.018] [background-image:linear-gradient(rgba(255,255,255,.7)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,.7)_1px,transparent_1px)] [background-size:48px_48px]"></div>
+
+  <main class="relative z-10 mx-auto w-full max-w-[1500px] px-4 py-5 sm:px-6 lg:px-8 lg:py-8">
+    <header class="mb-6 flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+      <div class="flex items-center gap-3.5">
+
+        <div>
+          <div class="flex items-center gap-2">
+            <h1 class="text-base font-semibold tracking-[-.02em] text-white sm:text-lg">TelemetryHUD</h1>
+          </div>
+
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2.5">
+        <div class="hidden items-center gap-2 rounded-xl border border-white/[.06] bg-white/[.025] px-3 py-2 text-[11px] text-slate-500 md:flex">
+          <span class="font-mono">Transformers</span>
+          <span class="h-3 w-px bg-white/10"></span>
+          <span>Local runtime</span>
+        </div>
+        <div class="flex items-center gap-2 rounded-xl border border-emerald-400/15 bg-emerald-400/[.06] px-3 py-2">
+          <span class="relative flex h-2 w-2">
+            <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-40"></span>
+            <span class="relative inline-flex h-2 w-2 rounded-full bg-emerald-400"></span>
+          </span>
+          <span id="connection-state" class="text-[10px] font-medium uppercase tracking-[.12em] text-emerald-300">Awaiting signal</span>
+        </div>
+      </div>
+    </header>
+
+    <div class="grid grid-cols-1 gap-4 lg:grid-cols-12">
+      <section id="panel-kv" class="order-2 flex h-[360px] min-w-0 flex-col overflow-hidden rounded-3xl border border-white/[.07] bg-white/[.035] shadow-[inset_0_1px_rgba(255,255,255,.04),0_24px_60px_rgba(0,0,0,.22)] backdrop-blur-xl lg:col-span-5">
+        <div class="flex h-16 shrink-0 items-center justify-between border-b border-white/[.06] px-5">
+          <div>
+            <h2 class="text-sm font-medium tracking-tight text-white">KV cache</h2>
+            <p class="mt-1 text-[10px] text-slate-500">Drag to pan · scroll to zoom · hover to inspect</p>
+          </div>
+          <span class="rounded-lg bg-cyan-400/[.07] px-2.5 py-1 font-mono text-[9px] uppercase tracking-wider text-cyan-300">Live</span>
+        </div>
+        <canvas id="canvas-kv" class="block min-h-0 w-full flex-1 cursor-crosshair touch-none"></canvas>
+        <div id="kv-tooltip" class="pointer-events-none absolute z-20 hidden max-w-52 rounded-xl border border-white/10 bg-[#0b1020]/95 px-3 py-2 font-mono text-[10px] leading-4 text-slate-300 shadow-2xl backdrop-blur-xl"></div>
+        <div class="grid h-[68px] shrink-0 grid-cols-4 border-t border-white/[.06]">
+          <div class="flex min-w-0 flex-col justify-center border-r border-white/[.06] px-2 sm:px-4"><span class="text-[8px] uppercase tracking-[.1em] text-slate-600 sm:text-[9px] sm:tracking-[.14em]">Memory</span><b id="stat-vram" class="mt-1 truncate font-mono text-[10px] font-medium text-slate-200 sm:text-xs">0 MB</b></div>
+          <div class="flex min-w-0 flex-col justify-center border-r border-white/[.06] px-2 sm:px-4"><span class="text-[8px] uppercase tracking-[.1em] text-slate-600 sm:text-[9px] sm:tracking-[.14em]">Context</span><b id="stat-tokens" class="mt-1 truncate font-mono text-[10px] font-medium text-slate-200 sm:text-xs">0 TK</b></div>
+          <div class="flex min-w-0 flex-col justify-center border-r border-white/[.06] px-2 sm:px-4"><span class="text-[8px] uppercase tracking-[.1em] text-slate-600 sm:text-[9px] sm:tracking-[.14em]">Latency</span><b id="stat-latency" class="mt-1 truncate font-mono text-[10px] font-medium text-slate-200 sm:text-xs">— MS</b></div>
+          <div class="flex min-w-0 flex-col justify-center px-2 sm:px-4"><span class="text-[8px] uppercase tracking-[.1em] text-slate-600 sm:text-[9px] sm:tracking-[.14em]">Entropy</span><b id="stat-entropy" class="mt-1 truncate font-mono text-[10px] font-medium text-slate-200 sm:text-xs">—</b></div>
+        </div>
+      </section>
+
+      <section id="panel-weights" class="order-1 flex h-[500px] min-w-0 flex-col overflow-hidden rounded-3xl border border-white/[.07] bg-white/[.035] shadow-[inset_0_1px_rgba(255,255,255,.04),0_24px_60px_rgba(0,0,0,.22)] backdrop-blur-xl lg:col-span-12 lg:h-[560px]">
+        <div class="flex h-16 shrink-0 items-center justify-between border-b border-white/[.06] px-5">
+          <div>
+            <h2 class="text-sm font-medium tracking-tight text-white">Activation pathways</h2>
+            <p class="mt-1 text-[10px] text-slate-500">Drag to pan · scroll to zoom · double-click to reset</p>
+          </div>
+          <span id="topology-stat" class="max-w-[45%] truncate rounded-lg bg-violet-400/[.07] px-2.5 py-1 font-mono text-[9px] uppercase tracking-wider text-violet-300">Loading map</span>
+        </div>
+        <canvas id="canvas-graph" class="block min-h-0 w-full flex-1 cursor-grab touch-none active:cursor-grabbing"></canvas>
+      </section>
+
+      <section id="panel-topk" class="order-4 flex h-[300px] min-w-0 flex-col overflow-hidden rounded-3xl border border-white/[.07] bg-white/[.035] shadow-[inset_0_1px_rgba(255,255,255,.04),0_24px_60px_rgba(0,0,0,.22)] backdrop-blur-xl lg:col-span-4">
+        <div class="flex h-16 shrink-0 items-center justify-between border-b border-white/[.06] px-5">
+          <div>
+            <h2 class="text-sm font-medium tracking-tight text-white">Token probability</h2>
+            <p class="mt-1 text-[10px] text-slate-500">Top-K</p>
+          </div>
+          <span class="font-mono text-[9px] uppercase tracking-[.14em] text-slate-600">Top 05</span>
+        </div>
+        <div id="topk-bars" class="flex min-h-0 flex-1 flex-col justify-center gap-4 px-5 py-4"></div>
+      </section>
+      <section id="panel-controls" class="order-5 flex h-[300px] min-w-0 flex-col overflow-hidden rounded-3xl border border-white/[.07] bg-white/[.035] shadow-[inset_0_1px_rgba(255,255,255,.04),0_24px_60px_rgba(0,0,0,.22)] backdrop-blur-xl lg:col-span-8">
+        <div class="flex h-16 shrink-0 items-center justify-between border-b border-white/[.06] px-5">
+          <div>
+            <h2 class="text-sm font-medium tracking-tight text-white">Detailed Controls</h2>
+            <p class="mt-1 text-[10px] text-slate-500">Fine-tune generation behavior</p>
+          </div>
+          <span class="rounded-lg bg-cyan-400/[.07] px-2.5 py-1 font-mono text-[9px] uppercase tracking-wider text-cyan-300">Controls</span>
+        </div>
+        <div class="grid flex-1 grid-cols-1 content-center gap-4 px-5 py-4 sm:grid-cols-2">
+          <div class="rounded-2xl border border-white/[.06] bg-black/10 px-4 py-3">
+            <div class="mb-3 flex items-center justify-between gap-3">
+              <label for="temperature" class="text-[11px] font-medium text-slate-300">Temperature</label>
+              <p id="temperature_val" class="min-w-12 rounded-lg border border-cyan-300/10 bg-cyan-300/[.07] px-2 py-1 text-center font-mono text-[10px] text-cyan-300">0.65</p>
+            </div>
+            <input type="range" step="0.01" max="1.0" min="0.01" value="0.65" id="temperature" aria-describedby="temperature-range"
+              class="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-linear-to-r from-cyan-400/70 via-cyan-300/35 to-white/10 outline-none
+              [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-[#0b1020] [&::-webkit-slider-thumb]:bg-cyan-200 [&::-webkit-slider-thumb]:shadow-[0_0_0_4px_rgba(34,211,238,.10),0_2px_8px_rgba(0,0,0,.5)] [&::-webkit-slider-thumb]:transition-transform hover:[&::-webkit-slider-thumb]:scale-110
+              [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-[#0b1020] [&::-moz-range-thumb]:bg-cyan-200">
+            <div id="temperature-range" class="mt-2 flex justify-between font-mono text-[8px] uppercase tracking-wider text-slate-600"><span>Precise · 0.01</span><span>Creative · 1.00</span></div>
+          </div>
+
+          <div class="rounded-2xl border border-white/[.06] bg-black/10 px-4 py-3">
+            <div class="mb-3 flex items-center justify-between gap-3">
+              <label for="repetition" class="text-[11px] font-medium text-slate-300">Repetition penalty</label>
+              <p id="repetitionVAL" class="min-w-12 rounded-lg border border-violet-300/10 bg-violet-300/[.07] px-2 py-1 text-center font-mono text-[10px] text-violet-300">0.90</p>
+            </div>
+            <input type="range" step="0.01" max="1.5" min="0.01" value="0.9" id="repetition" aria-describedby="repetition-range"
+              class="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-linear-to-r from-violet-400/70 via-violet-300/35 to-white/10 outline-none
+              [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-[#0b1020] [&::-webkit-slider-thumb]:bg-violet-200 [&::-webkit-slider-thumb]:shadow-[0_0_0_4px_rgba(167,139,250,.10),0_2px_8px_rgba(0,0,0,.5)] [&::-webkit-slider-thumb]:transition-transform hover:[&::-webkit-slider-thumb]:scale-110
+              [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-[#0b1020] [&::-moz-range-thumb]:bg-violet-200">
+            <div id="repetition-range" class="mt-2 flex justify-between font-mono text-[8px] uppercase tracking-wider text-slate-600"><span>Free · 0.01</span><span>Strict · 1.50</span></div>
+          </div>
+        </div>
+      </section>
+      <section id="panel-chat" class="order-3 flex h-[360px] min-w-0 flex-col overflow-hidden rounded-3xl border border-white/[.07] bg-white/[.035] shadow-[inset_0_1px_rgba(255,255,255,.04),0_24px_60px_rgba(0,0,0,.22)] backdrop-blur-xl lg:col-span-7">
+        <div class="flex h-16 shrink-0 items-center justify-between border-b border-white/[.06] px-5">
+          <div>
+            <h2 class="text-sm font-medium tracking-tight text-white">Conversation</h2>
+            <p class="mt-1 text-[10px] text-slate-500">Context-aware local assistant</p>
+          </div>
+          <span class="hidden items-center gap-1.5 font-mono text-[9px] uppercase tracking-[.14em] text-slate-600 sm:flex"><span class="h-1.5 w-1.5 rounded-full bg-cyan-300"></span>Port 8765</span>
+        </div>
+        <div id="chat-output" class="min-h-[150px] flex-1 overflow-y-auto whitespace-pre-wrap px-5 py-4 font-mono text-xs leading-6 text-slate-300 [scrollbar-color:rgba(148,163,184,.2)_transparent]"><span class="text-slate-600">Runtime initialized.
+Telemetry channels ready.
+
+</span><span class="text-cyan-300">Ask the model anything.</span></div>
+        <div class="m-3 mt-0 flex h-[52px] shrink-0 items-center gap-2 rounded-2xl border border-white/[.08] bg-black/20 p-1.5 pl-4 shadow-[inset_0_1px_rgba(255,255,255,.025)] focus-within:border-cyan-300/25 focus-within:ring-4 focus-within:ring-cyan-300/[.04]">
+          <svg viewBox="0 0 24 24" aria-hidden="true" class="h-4 w-4 shrink-0 fill-none stroke-slate-600" stroke-width="1.5"><path d="m5 12 14-7-4 14-3-6-7-1Z"/><path d="m12 13 7-8"/></svg>
+          <input type="text" id="prompt-input" autocomplete="off" aria-label="Message" placeholder="Message the model…" class="min-w-0 flex-1 border-0 bg-transparent text-xs text-slate-200 caret-cyan-300 outline-none placeholder:text-slate-600">
+          <button id="send-btn" class="grid h-9 shrink-0 cursor-pointer place-items-center rounded-xl bg-white px-4 text-[10px] font-semibold uppercase tracking-[.1em] text-slate-950 shadow-sm transition hover:bg-cyan-200 active:scale-[.98]">Send</button>
+        </div>
+      </section>
+    </div>
+
+    <footer class="mt-5 flex items-center justify-between px-1 text-[9px] uppercase tracking-[.14em] text-slate-700">
+      <span>Telemetry HUD · Local inference</span>
+      <span class="font-mono">v0.2.0</span>
+    </footer>
+  </main>
+  <script src="/assets/index.js"></script>
+</body>
+</html>
