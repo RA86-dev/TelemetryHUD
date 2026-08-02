@@ -12,7 +12,7 @@
   <div aria-hidden="true" class="pointer-events-none fixed inset-0 bg-[radial-gradient(circle_at_20%_0%,rgba(34,211,238,.10),transparent_30%),radial-gradient(circle_at_85%_20%,rgba(139,92,246,.09),transparent_28%),linear-gradient(to_bottom,#070a12,#090d18)]"></div>
   <div aria-hidden="true" class="pointer-events-none fixed inset-0 opacity-[.018] [background-image:linear-gradient(rgba(255,255,255,.7)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,.7)_1px,transparent_1px)] [background-size:48px_48px]"></div>
 
-  <main class="relative z-10 mx-auto w-full max-w-[1500px] px-4 py-5 sm:px-6 lg:px-8 lg:py-8">
+  <main class="relative z-10 mx-auto w-full max-w-[1500px] px-4 py-5 sm:px-6 lg:h-screen lg:overflow-hidden lg:px-8 lg:py-8">
     <header class="mb-6 flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
       <div class="flex items-center gap-3.5">
 
@@ -40,8 +40,8 @@
       </div>
     </header>
 
-    <div class="grid grid-cols-1 gap-4 lg:grid-cols-12">
-      <section id="panel-kv" class="order-2 flex h-[360px] min-w-0 flex-col overflow-hidden rounded-3xl border border-white/[.07] bg-white/[.035] shadow-[inset_0_1px_rgba(255,255,255,.04),0_24px_60px_rgba(0,0,0,.22)] backdrop-blur-xl lg:col-span-5">
+    <div class="grid grid-cols-1 gap-4 lg:h-[calc(100vh-10rem)] lg:grid-cols-12 lg:grid-rows-[minmax(0,1fr)_minmax(0,1fr)]">
+      <section id="panel-kv" class="relative order-2 flex h-[360px] min-w-0 flex-col overflow-hidden rounded-3xl border border-white/[.07] bg-white/[.035] shadow-[inset_0_1px_rgba(255,255,255,.04),0_24px_60px_rgba(0,0,0,.22)] backdrop-blur-xl lg:col-span-4 lg:col-start-1 lg:row-start-2 lg:h-auto">
         <div class="flex h-16 shrink-0 items-center justify-between border-b border-white/[.06] px-5">
           <div>
             <h2 class="text-sm font-medium tracking-tight text-white">KV cache</h2>
@@ -59,18 +59,30 @@
         </div>
       </section>
 
-      <section id="panel-weights" class="order-1 flex h-[500px] min-w-0 flex-col overflow-hidden rounded-3xl border border-white/[.07] bg-white/[.035] shadow-[inset_0_1px_rgba(255,255,255,.04),0_24px_60px_rgba(0,0,0,.22)] backdrop-blur-xl lg:col-span-12 lg:h-[560px]">
-        <div class="flex h-16 shrink-0 items-center justify-between border-b border-white/[.06] px-5">
+      <section id="panel-weights" class="relative order-1 flex h-[680px] min-w-0 flex-col overflow-hidden rounded-3xl border border-white/[.07] bg-white/[.035] shadow-[inset_0_1px_rgba(255,255,255,.04),0_24px_60px_rgba(0,0,0,.22)] backdrop-blur-xl lg:col-span-9 lg:col-start-1 lg:row-start-1 lg:h-auto lg:min-h-0">
+        <div class="flex min-h-16 shrink-0 flex-wrap items-center justify-between gap-3 border-b border-white/[.06] px-5 py-3">
           <div>
             <h2 class="text-sm font-medium tracking-tight text-white">Activation pathways</h2>
-            <p class="mt-1 text-[10px] text-slate-500">Drag to pan · scroll to zoom · double-click to reset</p>
+            <p class="mt-1 text-[10px] text-slate-500">Drag to orbit · Shift/right-drag to pan · scroll to zoom · hover to inspect</p>
           </div>
-          <span id="topology-stat" class="max-w-[45%] truncate rounded-lg bg-violet-400/[.07] px-2.5 py-1 font-mono text-[9px] uppercase tracking-wider text-violet-300">Loading map</span>
+          <div class="flex items-center gap-2">
+            <div class="flex items-center overflow-hidden rounded-lg border border-white/[.07] bg-black/20 font-mono text-[9px]">
+              <button id="token-prev" type="button" class="cursor-pointer px-2.5 py-1.5 text-slate-400 hover:bg-white/[.06] hover:text-white" aria-label="Previous token">◀</button>
+              <button id="token-current" type="button" class="min-w-32 cursor-pointer border-x border-white/[.07] px-3 py-1.5 text-cyan-300 hover:bg-white/[.04]">NO TOKENS</button>
+              <button id="token-next" type="button" class="cursor-pointer px-2.5 py-1.5 text-slate-400 hover:bg-white/[.06] hover:text-white" aria-label="Next token">▶</button>
+            </div>
+            <button id="graph-reset" type="button" class="cursor-pointer rounded-lg border border-white/[.07] bg-black/20 px-2.5 py-1.5 font-mono text-[9px] text-slate-400 hover:bg-white/[.06] hover:text-white">RESET VIEW</button>
+            <span id="topology-stat" class="hidden max-w-56 truncate rounded-lg bg-violet-400/[.07] px-2.5 py-1 font-mono text-[9px] uppercase tracking-wider text-violet-300 sm:block">Loading map</span>
+          </div>
         </div>
-        <canvas id="canvas-graph" class="block min-h-0 w-full flex-1 cursor-grab touch-none active:cursor-grabbing"></canvas>
+        <div class="relative min-h-0 flex-1">
+          <canvas id="canvas-graph" class="block h-full w-full cursor-grab touch-none active:cursor-grabbing"></canvas>
+          <div id="graph-layer-labels" class="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true"></div>
+        </div>
+        <div id="graph-tooltip" class="pointer-events-none absolute z-20 hidden w-72 rounded-xl border border-white/10 bg-[#0b1020]/95 px-3 py-2.5 font-mono text-[10px] leading-4 text-slate-300 shadow-2xl backdrop-blur-xl"></div>
       </section>
 
-      <section id="panel-topk" class="order-4 flex h-[300px] min-w-0 flex-col overflow-hidden rounded-3xl border border-white/[.07] bg-white/[.035] shadow-[inset_0_1px_rgba(255,255,255,.04),0_24px_60px_rgba(0,0,0,.22)] backdrop-blur-xl lg:col-span-4">
+      <section id="panel-topk" class="order-4 flex h-[300px] min-w-0 flex-col overflow-hidden rounded-3xl border border-white/[.07] bg-white/[.035] shadow-[inset_0_1px_rgba(255,255,255,.04),0_24px_60px_rgba(0,0,0,.22)] backdrop-blur-xl lg:col-span-3 lg:col-start-10 lg:row-start-2 lg:h-auto">
         <div class="flex h-16 shrink-0 items-center justify-between border-b border-white/[.06] px-5">
           <div>
             <h2 class="text-sm font-medium tracking-tight text-white">Token probability</h2>
@@ -80,7 +92,7 @@
         </div>
         <div id="topk-bars" class="flex min-h-0 flex-1 flex-col justify-center gap-4 px-5 py-4"></div>
       </section>
-      <section id="panel-controls" class="order-5 flex h-[300px] min-w-0 flex-col overflow-hidden rounded-3xl border border-white/[.07] bg-white/[.035] shadow-[inset_0_1px_rgba(255,255,255,.04),0_24px_60px_rgba(0,0,0,.22)] backdrop-blur-xl lg:col-span-8">
+      <section id="panel-controls" class="order-5 flex h-[300px] min-w-0 flex-col overflow-hidden rounded-3xl border border-white/[.07] bg-white/[.035] shadow-[inset_0_1px_rgba(255,255,255,.04),0_24px_60px_rgba(0,0,0,.22)] backdrop-blur-xl lg:col-span-5 lg:col-start-5 lg:row-start-2 lg:h-auto">
         <div class="flex h-16 shrink-0 items-center justify-between border-b border-white/[.06] px-5">
           <div>
             <h2 class="text-sm font-medium tracking-tight text-white">Detailed Controls</h2>
@@ -94,7 +106,7 @@
               <label for="temperature" class="text-[11px] font-medium text-slate-300">Temperature</label>
               <p id="temperature_val" class="min-w-12 rounded-lg border border-cyan-300/10 bg-cyan-300/[.07] px-2 py-1 text-center font-mono text-[10px] text-cyan-300">0.65</p>
             </div>
-            <input type="range" step="0.01" max="1.0" min="0.01" value="0.65" id="temperature" aria-describedby="temperature-range"
+            <input type="range" step="0.01" max="1.0" min="0.01" value="1.0" id="temperature" aria-describedby="temperature-range"
               class="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-linear-to-r from-cyan-400/70 via-cyan-300/35 to-white/10 outline-none
               [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-[#0b1020] [&::-webkit-slider-thumb]:bg-cyan-200 [&::-webkit-slider-thumb]:shadow-[0_0_0_4px_rgba(34,211,238,.10),0_2px_8px_rgba(0,0,0,.5)] [&::-webkit-slider-thumb]:transition-transform hover:[&::-webkit-slider-thumb]:scale-110
               [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-[#0b1020] [&::-moz-range-thumb]:bg-cyan-200">
@@ -106,7 +118,7 @@
               <label for="repetition" class="text-[11px] font-medium text-slate-300">Repetition penalty</label>
               <p id="repetitionVAL" class="min-w-12 rounded-lg border border-violet-300/10 bg-violet-300/[.07] px-2 py-1 text-center font-mono text-[10px] text-violet-300">0.90</p>
             </div>
-            <input type="range" step="0.01" max="1.5" min="0.01" value="0.9" id="repetition" aria-describedby="repetition-range"
+            <input type="range" step="0.01" max="1.5" min="0.01" value="1.0" id="repetition" aria-describedby="repetition-range"
               class="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-linear-to-r from-violet-400/70 via-violet-300/35 to-white/10 outline-none
               [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-[#0b1020] [&::-webkit-slider-thumb]:bg-violet-200 [&::-webkit-slider-thumb]:shadow-[0_0_0_4px_rgba(167,139,250,.10),0_2px_8px_rgba(0,0,0,.5)] [&::-webkit-slider-thumb]:transition-transform hover:[&::-webkit-slider-thumb]:scale-110
               [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-[#0b1020] [&::-moz-range-thumb]:bg-violet-200">
@@ -114,16 +126,15 @@
           </div>
         </div>
       </section>
-      <section id="panel-chat" class="order-3 flex h-[360px] min-w-0 flex-col overflow-hidden rounded-3xl border border-white/[.07] bg-white/[.035] shadow-[inset_0_1px_rgba(255,255,255,.04),0_24px_60px_rgba(0,0,0,.22)] backdrop-blur-xl lg:col-span-7">
+      <section id="panel-chat" class="order-3 flex h-[360px] min-w-0 flex-col overflow-hidden rounded-3xl border border-white/[.07] bg-white/[.035] shadow-[inset_0_1px_rgba(255,255,255,.04),0_24px_60px_rgba(0,0,0,.22)] backdrop-blur-xl lg:col-span-3 lg:col-start-10 lg:row-start-1 lg:h-auto">
         <div class="flex h-16 shrink-0 items-center justify-between border-b border-white/[.06] px-5">
           <div>
             <h2 class="text-sm font-medium tracking-tight text-white">Conversation</h2>
-            <p class="mt-1 text-[10px] text-slate-500">Context-aware local assistant</p>
+            <p class="mt-1 text-[10px] text-slate-500">Local Assistant</p>
           </div>
-          <span class="hidden items-center gap-1.5 font-mono text-[9px] uppercase tracking-[.14em] text-slate-600 sm:flex"><span class="h-1.5 w-1.5 rounded-full bg-cyan-300"></span>Port 8765</span>
+          <span class="hidden items-center gap-1.5 font-mono text-[9px] uppercase tracking-[.14em] text-slate-600 sm:flex"><span class="h-1.5 w-1.5 rounded-full bg-cyan-300"></span>Online</span>
         </div>
         <div id="chat-output" class="min-h-[150px] flex-1 overflow-y-auto whitespace-pre-wrap px-5 py-4 font-mono text-xs leading-6 text-slate-300 [scrollbar-color:rgba(148,163,184,.2)_transparent]"><span class="text-slate-600">Runtime initialized.
-Telemetry channels ready.
 
 </span><span class="text-cyan-300">Ask the model anything.</span></div>
         <div class="m-3 mt-0 flex h-[52px] shrink-0 items-center gap-2 rounded-2xl border border-white/[.08] bg-black/20 p-1.5 pl-4 shadow-[inset_0_1px_rgba(255,255,255,.025)] focus-within:border-cyan-300/25 focus-within:ring-4 focus-within:ring-cyan-300/[.04]">
@@ -134,7 +145,7 @@ Telemetry channels ready.
       </section>
     </div>
 
-    <footer class="mt-5 flex items-center justify-between px-1 text-[9px] uppercase tracking-[.14em] text-slate-700">
+    <footer class="mt-5 flex items-center justify-between px-1 text-[9px] uppercase tracking-[.14em] text-slate-700 lg:hidden">
       <span>Telemetry HUD · Local inference</span>
       <span class="font-mono">v0.2.0</span>
     </footer>

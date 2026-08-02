@@ -16,26 +16,20 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from transformers import AutoModelForCausalLM, AutoTokenizer
-from transformers.generation.streamers import TextStreamer
+from transformers.generation.streamers import BaseStreamer
 import uvicorn
 def _find_device():
-    if torch.accelerator.is_available(): return torch.accelerator.current_accelerator().type
-    return "cpu"
-app = FastAPI(title="TelemetryHub")
+    if torch.accelerator.is_available(): return  torch.accelerator.current_accelerator().type 
+    else: return "cpu"
+app = FastAPI(title="TelemetryHub", docs_url=None, redoc_url=None)
 
-MODEL_ID = os.getenv("TELEMETRY_MODEL_ID", "Qwen/Qwen2.5-1.5B-Instruct")
+MODEL_ID = os.getenv("TELEMETRY_MODEL_ID", "Qwen/Qwen3.5-0.8B")
 device = _find_device()
 model_dtype = torch.float16 if device in {"cuda", "mps"} else torch.float32
 print(f"Loading {MODEL_ID} on {device}...")
 tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
 if device == "mps":
-    # Loading hundreds of individual tensors directly onto MPS is very slow.
-    # Deserialize on the CPU, then transfer the assembled model in one pass.
-    model = AutoModelForCausalLM.from_pretrained(
-        MODEL_ID,
-        dtype=model_dtype,
-        low_cpu_mem_usage=True,
-    )
+    model = AutoModelForCausalLM.from_pretrained( MODEL_ID, dtype=model_dtype, low_cpu_mem_usage=True)
     print("Transferring model to mps...")
     model = model.to(device)
 else:
@@ -47,36 +41,56 @@ else:
     )
 model.eval()
 
-layer_names = [f"model.layers.{index}" for index, _ in enumerate(model.model.layers)]
+def get_decoder_layers(model):
+    for path in [
+        ("model", "language_model", "layers"),
+        ("language_model", "model", "layers"),
+        ("model", "text_model", "layers"),
+        ("model", "layers"),
+        ("text_model", "layers"),
+        ("layers",),
+    ]:
+        obj = model
+        for attr in path:
+            obj = getattr(obj, attr, None)
+            if obj is None:
+                break
+        if obj is not None:
+            return obj
+    raise AttributeError(f"Could not locate decoder layers on {type(model).__name__}")
+layers = get_decoder_layers(model)
+text_config = model.config.get_text_config()
+layer_names = [f"model.layers.{index}" for index, _ in enumerate(layers)]
+print(layer_names)
 latest_activation_path = [0.0] * len(layer_names)
-SAMPLED_CHANNEL_COUNT = min(48, model.config.hidden_size)
+SAMPLED_CHANNEL_COUNT = min(48, text_config.hidden_size)
 CHANNEL_INDICES = (
-    torch.linspace(0, model.config.hidden_size - 1, SAMPLED_CHANNEL_COUNT)
+    torch.linspace(0, text_config.hidden_size - 1, SAMPLED_CHANNEL_COUNT)
     .round()
     .to(torch.long)
     .tolist()
 )
 latest_channel_activations = [
-    [0.0] * SAMPLED_CHANNEL_COUNT for _ in model.model.layers
+    [0.0] * SAMPLED_CHANNEL_COUNT for _ in layers
 ]
 weight_topology_cache = None
 MAX_NEW_TOKENS = 192
 MAX_CONTEXT_TOKENS = min(
-    int(getattr(model.config, "max_position_embeddings", 32768)),
+    int(getattr(text_config, "max_position_embeddings", 32768)),
     int(os.getenv("TELEMETRY_MAX_CONTEXT_TOKENS", "8192")),
 )
 KV_HEAD_COUNT = int(
-    getattr(model.config, "num_key_value_heads", model.config.num_attention_heads)
+    getattr(text_config, "num_key_value_heads", text_config.num_attention_heads)
 )
 KV_HEAD_DIM = int(
     getattr(
-        model.config,
+        text_config,
         "head_dim",
-        model.config.hidden_size // model.config.num_attention_heads,
+        text_config.hidden_size // text_config.num_attention_heads,
     )
 )
 KV_BYTES_PER_TOKEN = (
-    model.config.num_hidden_layers
+    text_config.num_hidden_layers
     * KV_HEAD_COUNT
     * KV_HEAD_DIM
     * 2  # keys + values
@@ -151,19 +165,42 @@ def weight_pathway_topology():
             "channel": channel_slot,
             "feature_index": feature_index,
         }
-        for layer_index in range(len(model.model.layers))
+        for layer_index in range(len(layers))
         for channel_slot, feature_index in enumerate(CHANNEL_INDICES)
     ]
+    output_layer_index = len(layers)
+    nodes.append({
+        "id": "OUTPUT",
+        "layer": output_layer_index,
+        "channel": 0,
+        "feature_index": None,
+        "kind": "output",
+    })
     edges = []
     edges_per_channel = min(10, SAMPLED_CHANNEL_COUNT)
 
     with torch.no_grad():
-        for layer_index in range(1, len(model.model.layers)):
-            weight = model.model.layers[layer_index].self_attn.o_proj.weight
-            device_indices = torch.tensor(CHANNEL_INDICES, device=weight.device)
+        for layer_index in range(1, len(layers)):
+            layer = layers[layer_index]
+            attention = getattr(layer, "self_attn", None)
+            linear_attention = getattr(layer, "linear_attn", None)
+            projection = (
+                getattr(attention, "o_proj", None)
+                or getattr(linear_attention, "out_proj", None)
+                or getattr(getattr(layer, "mlp", None), "down_proj", None)
+            )
+            if projection is None:
+                continue
+            weight = projection.weight
+            target_indices = torch.linspace(
+                0, weight.shape[0] - 1, SAMPLED_CHANNEL_COUNT, device=weight.device
+            ).round().to(torch.long)
+            source_indices = torch.linspace(
+                0, weight.shape[1] - 1, SAMPLED_CHANNEL_COUNT, device=weight.device
+            ).round().to(torch.long)
             sampled = (
-                weight.index_select(0, device_indices)
-                .index_select(1, device_indices)
+                weight.index_select(0, target_indices)
+                .index_select(1, source_indices)
                 .detach()
                 .abs()
                 .float()
@@ -183,10 +220,29 @@ def weight_pathway_topology():
                         "strength": round(float(strength) / layer_max, 4),
                     })
 
+        output_indices = torch.tensor(CHANNEL_INDICES, device=model.lm_head.weight.device)
+        output_strengths = (
+            model.lm_head.weight
+            .index_select(1, output_indices)
+            .detach()
+            .abs()
+            .float()
+            .mean(dim=0)
+            .cpu()
+        )
+        output_max = float(output_strengths.max().item()) or 1.0
+        for source_slot, strength in enumerate(output_strengths):
+            edges.append({
+                "source": f"L{len(layers) - 1}:C{source_slot}",
+                "target": "OUTPUT",
+                "strength": round(float(strength) / output_max, 4),
+            })
+
     weight_topology_cache = {
         "type": "WeightPathwayTopology",
         "sampled_channels_per_layer": SAMPLED_CHANNEL_COUNT,
-        "hidden_size": model.config.hidden_size,
+        "hidden_size": text_config.hidden_size,
+        "output_layer_index": output_layer_index,
         "total_model_parameters": sum(parameter.numel() for parameter in model.parameters()),
         "nodes": nodes,
         "edges": edges,
@@ -211,40 +267,35 @@ async def hud():
 
 
 # --- CUSTOM TELEMETRY STREAMER ---
-class TelemetryStreamer(TextStreamer):
-    """Decode generated tokens safely and push completed text chunks to the queue."""
+class TelemetryStreamer(BaseStreamer):
+    """Emit one telemetry event and activation snapshot per generated token."""
 
-    def __init__(self, tokenizer, event_queue):
-        super().__init__(
-            tokenizer,
-            skip_prompt=True,
-            skip_special_tokens=True,
-            clean_up_tokenization_spaces=False,
-        )
+    def __init__(self, tokenizer, event_queue, snapshot_provider):
         self.queue = event_queue
-        self.pending_token_count = 0
-        self.last_token_id = None
+        self.tokenizer = tokenizer
+        self.snapshot_provider = snapshot_provider
+        self.next_tokens_are_prompt = True
 
     def put(self, value):
-        is_prompt = self.skip_prompt and self.next_tokens_are_prompt
-        if not is_prompt:
-            flat_value = value.reshape(-1)
-            self.pending_token_count += flat_value.numel()
-            self.last_token_id = int(flat_value[-1].item())
-        super().put(value)
-
-    def on_finalized_text(self, text, stream_end=False):
-        # TextStreamer buffers partial byte/BPE pieces until they form stable text.
-        if text:
+        if self.next_tokens_are_prompt:
+            self.next_tokens_are_prompt = False
+            return
+        for value_item in value.reshape(-1):
+            token_id = int(value_item.item())
             self.queue.put({
                 "type": "token",
-                "token": text,
-                "token_id": self.last_token_id,
-                "token_count": self.pending_token_count,
+                "token": self.tokenizer.decode(
+                    [token_id],
+                    skip_special_tokens=True,
+                    clean_up_tokenization_spaces=False,
+                ),
+                "token_id": token_id,
+                "token_count": 1,
+                "activation_snapshot": self.snapshot_provider(),
             })
-            self.pending_token_count = 0
-        if stream_end:
-            self.queue.put({"type": "end"})
+
+    def end(self):
+        self.queue.put({"type": "end"})
 
 
 @app.websocket("/ws")
@@ -276,15 +327,23 @@ async def websocket_endpoint(websocket: WebSocket):
 
             # Thread-safe queue for telemetry data packets
             event_queue = queue.Queue()
-            streamer = TelemetryStreamer(tokenizer, event_queue)
-
             # One aggregate activation magnitude for every transformer block.
-            layer_activations = [0.0] * len(model.model.layers)
+            layer_activations = [0.0] * len(layers)
             channel_activations = [
-                [0.0] * SAMPLED_CHANNEL_COUNT for _ in model.model.layers
+                [0.0] * SAMPLED_CHANNEL_COUNT for _ in layers
             ]
             last_logits = None
             hooks = []
+
+            def capture_activation_snapshot():
+                return {
+                    "layers": list(layer_activations),
+                    "channels": [list(layer) for layer in channel_activations],
+                }
+
+            streamer = TelemetryStreamer(
+                tokenizer, event_queue, capture_activation_snapshot
+            )
 
             # 1. Forward Hook for Transformer Layers
             def make_layer_hook(layer_idx):
@@ -312,7 +371,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 last_logits = logits.detach()
 
             # Register Hooks
-            for i, layer in enumerate(model.model.layers):
+            for i, layer in enumerate(layers):
                 hooks.append(layer.register_forward_hook(make_layer_hook(i)))
             hooks.append(model.lm_head.register_forward_hook(lm_head_hook))
             detailed_controls = payload.get("detailed_controls");
@@ -385,9 +444,10 @@ async def websocket_endpoint(websocket: WebSocket):
 
                     kv_bytes = KV_BYTES_PER_TOKEN * seq_len
 
+                    activation_snapshot = item.get("activation_snapshot") or {}
                     activation_path = activation_path_payload(
-                        list(layer_activations),
-                        channel_activations=[
+                        activation_snapshot.get("layers", list(layer_activations)),
+                        channel_activations=activation_snapshot.get("channels") or [
                             list(layer) for layer in channel_activations
                         ],
                         token=token_text,
@@ -407,7 +467,7 @@ async def websocket_endpoint(websocket: WebSocket):
                             "bytes_per_token": KV_BYTES_PER_TOKEN,
                             "tokens": seq_len,
                             "capacity_tokens": MAX_CONTEXT_TOKENS,
-                            "layers": model.config.num_hidden_layers,
+                            "layers": text_config.num_hidden_layers,
                             "kv_heads": KV_HEAD_COUNT,
                             "head_dim": KV_HEAD_DIM,
                         },

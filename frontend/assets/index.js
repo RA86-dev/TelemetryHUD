@@ -1,35 +1,8 @@
 const $ = (selector) => document.querySelector(selector);
-const rainCanvas = $("#matrix-rain");
-const rain = rainCanvas.getContext("2d");
-const glyphs = "";
 let drops = [];
 let lastRainAt = 0;
-
-function sizeRain() {
-  const dpr = Math.min(devicePixelRatio || 1, 2);
-  rainCanvas.width = innerWidth * dpr;
-  rainCanvas.height = innerHeight * dpr;
-  rainCanvas.style.width = `${innerWidth}px`;
-  rainCanvas.style.height = `${innerHeight}px`;
-  rain.setTransform(dpr, 0, 0, dpr, 0, 0);
-  drops = Array.from({ length: Math.ceil(innerWidth / 18) }, () => Math.random() * -60);
-}
-function drawRain(now = 0) {
-  if (now - lastRainAt >= 50) {
-    lastRainAt = now;
-    rain.fillStyle = "rgba(1, 3, 2, .085)";
-    rain.fillRect(0, 0, innerWidth, innerHeight);
-    rain.font = "14px monospace";
-    drops.forEach((drop, i) => {
-      rain.fillStyle = Math.random() > .985 ? "#ecfeff" : "#22d3ee";
-      rain.fillText(glyphs[Math.floor(Math.random() * glyphs.length)], i * 18, drop * 18);
-      drops[i] = drop * 18 > innerHeight && Math.random() > .972 ? 0 : drop + .55;
-    });
-  }
-  requestAnimationFrame(drawRain);
-}
-
 const graphCanvas = $("#canvas-graph");
+const graphLayerLabels = $("#graph-layer-labels");
 const graph = graphCanvas.getContext("webgl2", {
   alpha: true,
   antialias: true,
@@ -39,9 +12,12 @@ const kvCanvas = $("#canvas-kv");
 const kv = kvCanvas.getContext("2d");
 let layerNames = Array.from({ length: 28 }, (_, i) => `model.layers.${i}`);
 let activations = Array.from({ length: 28 }, (_, i) => .12 + Math.abs(Math.sin(i * .72)) * .38);
-const activationTrails = [];
-const PATH_FADE_MS = 300;
+const tokenSnapshots = [];
+const MAX_TOKEN_SNAPSHOTS = 256;
+let selectedTokenIndex = -1;
+let followLatestToken = true;
 let weightTopology = null;
+let nodeWeightIndex = new Map();
 let layoutCache = null;
 let gpuGeometry = null;
 let kvTelemetry = { tokens: 0, capacityTokens: 8192, bytes: 0, bytesPerToken: 0 };
@@ -49,7 +25,9 @@ const kvView = { zoom: 1, panX: 0, panY: 0 };
 let kvGrid = null;
 let frame = 0;
 let renderDirty = true;
-const graphView = { zoom: 1, panX: 0, panY: 0 };
+const graphView = { zoom: 1, panX: 0, panY: 0, yaw: -.62, pitch: -.28 };
+const GRAPH_EDGE_WIDTH = .7;
+const ACTIVE_EDGE_WIDTH = 3;
 
 if (!graph) throw new Error("This visualization requires WebGL2.");
 
@@ -131,33 +109,41 @@ function topologyLayout(width, height) {
   if (!weightTopology) return null;
   const cacheKey = `${Math.round(width)}:${Math.round(height)}:${weightTopology.nodes.length}`;
   if (layoutCache?.key === cacheKey) return layoutCache;
-
+  const layerSpacing = 55;
   const layerCount = Math.max(...weightTopology.nodes.map((node) => node.layer)) + 1;
   const channelsPerRow = Math.ceil(Math.sqrt(weightTopology.sampled_channels_per_layer * 1.35));
   const channelRows = Math.ceil(weightTopology.sampled_channels_per_layer / channelsPerRow);
-  // Use most of the explorer canvas so each layer's sampled channels remain
-  // readable without requiring an initial zoom.
-  const planeWidth = Math.min(width * .58, 640);
-  const planeHeight = Math.min(height * .48, 250);
+  const planeWidth = Math.min(width * .72, 860);
+  const planeHeight = Math.min(height * .68, 500);
+  const layerDepth = Math.min(width * .92, 1050);
   const positions = new Map();
   const planes = [];
 
   for (let layer = 0; layer < layerCount; layer++) {
     const depth = layer / Math.max(1, layerCount - 1);
-    const scale = .58 + depth * .42;
     planes.push({
       layer,
       depth,
-      scale,
-      x: width * (.18 + depth * .64),
-      y: height * (.16 + depth * .68),
-      width: planeWidth * scale,
-      height: planeHeight * scale,
+      x: 0,
+      y: 0,
+      z: (layer - (layerCount - 1) / 2 ) * layerSpacing,
+      width: planeWidth,
+      height: planeHeight,
     });
   }
 
   weightTopology.nodes.forEach((node) => {
     const plane = planes[node.layer];
+    if (node.kind === "output") {
+      positions.set(node.id, {
+        ...node,
+        x: 0,
+        y: 0,
+        z: plane.z,
+        depth: plane.depth,
+      });
+      return;
+    }
     const column = node.channel % channelsPerRow;
     const row = Math.floor(node.channel / channelsPerRow);
     const normalizedX = channelsPerRow > 1 ? column / (channelsPerRow - 1) - .5 : 0;
@@ -166,32 +152,59 @@ function topologyLayout(width, height) {
     const jitterY = (seeded(node.channel * 11 + node.layer * 43) - .5) * 3;
     positions.set(node.id, {
       ...node,
-      x: plane.x + normalizedX * plane.width * .86 + jitterX,
-      y: plane.y + normalizedY * plane.height * .8 + jitterY,
+      x: normalizedX * plane.width * .86 + jitterX,
+      y: normalizedY * plane.height * .8 + jitterY,
+      z: plane.z,
       depth: plane.depth,
     });
   });
-  layoutCache = { key: cacheKey, positions, planes, layerCount };
+  layoutCache = { key: cacheKey, width, height, positions, planes, layerCount };
   return layoutCache;
 }
 
 function buildActiveEdges(channelLayers) {
   if (!weightTopology || !channelLayers?.length) return [];
-  return weightTopology.edges.map((edge) => {
+  const scoredEdges = weightTopology.edges.map((edge) => {
     const source = layoutCache?.positions.get(edge.source);
     const target = layoutCache?.positions.get(edge.target);
     if (!source || !target) return null;
     const sourceActivity = channelLayers[source.layer]?.[source.channel] || 0;
-    const targetActivity = channelLayers[target.layer]?.[target.channel] || 0;
+    const targetActivity = target.kind === "output"
+      ? 1
+      : channelLayers[target.layer]?.[target.channel] || 0;
     return {
       ...edge,
       sourceLayer: source.layer,
       targetLayer: target.layer,
       score: edge.strength * sourceActivity * targetActivity,
     };
-  }).filter((edge) => edge && edge.score > .08)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, 160);
+  }).filter(Boolean);
+  const incomingByTarget = new Map();
+  scoredEdges.forEach((edge) => {
+    if (!incomingByTarget.has(edge.target)) incomingByTarget.set(edge.target, []);
+    incomingByTarget.get(edge.target).push(edge);
+  });
+  incomingByTarget.forEach((edges) => edges.sort((a, b) => b.score - a.score));
+  const roots = (incomingByTarget.get("OUTPUT") || []).slice(0, 6);
+  const paths = new Map();
+  roots.forEach((root) => {
+    let edge = root;
+    while (edge) {
+      paths.set(`${edge.source}>${edge.target}`, edge);
+      if (edge.sourceLayer === 0) break;
+      edge = incomingByTarget.get(edge.source)?.[0] || null;
+    }
+  });
+  return [...paths.values()];
+}
+
+function buildActiveNodeIds(activeEdges) {
+  const active = new Set();
+  activeEdges.forEach((edge) => {
+    active.add(edge.source);
+    active.add(edge.target);
+  });
+  return active;
 }
 
 function createGpuBuffer(values, usage = graph.STATIC_DRAW) {
@@ -201,39 +214,125 @@ function createGpuBuffer(values, usage = graph.STATIC_DRAW) {
   return { buffer, count: values.length / 2 };
 }
 
+function projectGraphPoint(point, width, height) {
+  const cosYaw = Math.cos(graphView.yaw), sinYaw = Math.sin(graphView.yaw);
+  const cosPitch = Math.cos(graphView.pitch), sinPitch = Math.sin(graphView.pitch);
+  const rotatedX = point.x * cosYaw + point.z * sinYaw;
+  const yawZ = -point.x * sinYaw + point.z * cosYaw;
+  const rotatedY = point.y * cosPitch - yawZ * sinPitch;
+  const rotatedZ = point.y * sinPitch + yawZ * cosPitch;
+  const cameraDistance = Math.max(width, height) * 1.45;
+  const perspective = cameraDistance / Math.max(cameraDistance * .3, cameraDistance - rotatedZ);
+  return {
+    x: width * .5 + rotatedX * perspective,
+    y: height * .5 + rotatedY * perspective,
+    depth: rotatedZ,
+  };
+}
+
+function graphScreenPoint(point, width, height) {
+  const projected = projectGraphPoint(point, width, height);
+  return {
+    x: (projected.x - width * .5) * graphView.zoom + width * .5 + graphView.panX,
+    y: (projected.y - height * .5) * graphView.zoom + height * .5 + graphView.panY,
+    depth: projected.depth,
+  };
+}
+
+function renderLayerLabels(layout, width, height) {
+  const occupied = [];
+  const labels = layout.planes.map((plane) => {
+    const anchor = graphScreenPoint({
+      x: -plane.width / 2,
+      y: plane.height / 2,
+      z: plane.z,
+    }, width, height);
+    let layer_val = plane.layer + 1;
+    const label = document.createElement("span");
+    if (plane.layer === weightTopology.output_layer_index) {label.textContent = "OUTPUT LAYER"}
+    else if (layer_val == 1) {label.textContent = `L${layer_val} (First Layer)`}
+    else if (layer_val === layout.layerCount - 1) {label.textContent = `L${layer_val} (Last Layer)`}
+    else {label.textContent = `L${layer_val}`;}
+    label.className = "absolute font-mono text-[9px] tracking-wider text-[#73c7db]/70";
+    label.style.transform = `translate(${anchor.x + 5}px, ${anchor.y - 12}px)`;
+    const offscreen = anchor.x < -80 || anchor.x > width + 20 || anchor.y < -20 || anchor.y > height + 40;
+    const collides = occupied.some((point) => Math.hypot(point.x - anchor.x, point.y - anchor.y) < 24);
+    const endpoint = plane.layer === 0 || plane.layer === layout.layerCount - 1;
+    label.style.display = offscreen || (collides && !endpoint) ? "none" : "block";
+    if (!offscreen && (!collides || endpoint)) occupied.push(anchor);
+    return label;
+  });
+  graphLayerLabels.replaceChildren(...labels);
+}
+
+function appendThickLine(vertices, source, target, width) {
+  const dx = target.x - source.x, dy = target.y - source.y;
+  const length = Math.hypot(dx, dy);
+  if (length < .001) return;
+  const offsetX = -dy / length * width * .5;
+  const offsetY = dx / length * width * .5;
+  vertices.push(
+    source.x + offsetX, source.y + offsetY,
+    source.x - offsetX, source.y - offsetY,
+    target.x + offsetX, target.y + offsetY,
+    target.x + offsetX, target.y + offsetY,
+    source.x - offsetX, source.y - offsetY,
+    target.x - offsetX, target.y - offsetY,
+  );
+}
+
 function ensureGpuGeometry(layout) {
-  if (gpuGeometry?.key === layout.key) return gpuGeometry;
+  const viewKey = `${layout.key}:${graphView.yaw.toFixed(4)}:${graphView.pitch.toFixed(4)}`;
+  if (gpuGeometry?.key === viewKey) return gpuGeometry;
   if (gpuGeometry) {
     graph.deleteBuffer(gpuGeometry.edges.buffer);
     graph.deleteBuffer(gpuGeometry.nodes.buffer);
-    graph.deleteBuffer(gpuGeometry.planes.buffer);
+    graph.deleteBuffer(gpuGeometry.firstPlane.buffer);
+    graph.deleteBuffer(gpuGeometry.middlePlanes.buffer);
+    graph.deleteBuffer(gpuGeometry.lastPlane.buffer);
   }
   const edges = [];
   const nodes = [];
-  const planes = [];
+  const firstPlane = [];
+  const middlePlanes = [];
+  const lastPlane = [];
   weightTopology.edges.forEach((edge) => {
     const source = layout.positions.get(edge.source);
     const target = layout.positions.get(edge.target);
-    if (source && target) edges.push(source.x, source.y, target.x, target.y);
+    if (source && target) appendThickLine(
+      edges,
+      projectGraphPoint(source, layout.width, layout.height),
+      projectGraphPoint(target, layout.width, layout.height),
+      GRAPH_EDGE_WIDTH,
+    );
   });
-  layout.positions.forEach((node) => nodes.push(node.x, node.y));
+  layout.positions.forEach((node) => {
+    const projected = projectGraphPoint(node, layout.width, layout.height);
+    nodes.push(projected.x, projected.y);
+  });
   layout.planes.forEach((plane) => {
-    const skew = plane.width * .1;
+    const planeVertices = plane.layer === 0
+      ? firstPlane
+      : plane.layer === layout.layerCount - 1
+        ? lastPlane
+        : middlePlanes;
     const corners = [
-      [plane.x - plane.width / 2 + skew, plane.y - plane.height / 2],
-      [plane.x + plane.width / 2 + skew, plane.y - plane.height / 2],
-      [plane.x + plane.width / 2 - skew, plane.y + plane.height / 2],
-      [plane.x - plane.width / 2 - skew, plane.y + plane.height / 2],
-    ];
+      { x: -plane.width / 2, y: -plane.height / 2, z: plane.z },
+      { x: plane.width / 2, y: -plane.height / 2, z: plane.z },
+      { x: plane.width / 2, y: plane.height / 2, z: plane.z },
+      { x: -plane.width / 2, y: plane.height / 2, z: plane.z },
+    ].map((point) => projectGraphPoint(point, layout.width, layout.height));
     for (let i = 0; i < 4; i++) {
-      planes.push(...corners[i], ...corners[(i + 1) % 4]);
+      planeVertices.push(corners[i].x, corners[i].y, corners[(i + 1) % 4].x, corners[(i + 1) % 4].y);
     }
   });
   gpuGeometry = {
-    key: layout.key,
+    key: viewKey,
     edges: createGpuBuffer(edges),
     nodes: createGpuBuffer(nodes),
-    planes: createGpuBuffer(planes),
+    firstPlane: createGpuBuffer(firstPlane),
+    middlePlanes: createGpuBuffer(middlePlanes),
+    lastPlane: createGpuBuffer(lastPlane),
   };
   return gpuGeometry;
 }
@@ -290,7 +389,9 @@ function drawGraph() {
   graph.uniform1f(graphUniforms.zoom, graphView.zoom);
 
   const layout = topologyLayout(width, height);
+  console.log(layout);
   if (!layout) {
+    graphLayerLabels.replaceChildren();
     const points = activationPoints(activations, width, height);
     const line = [];
     for (let i = 1; i < points.length; i++) {
@@ -300,51 +401,47 @@ function drawGraph() {
     return;
   }
 
-  const geometry = ensureGpuGeometry(layout);
-  drawGpuBuffer(geometry.planes, graph.LINES, [.45, .78, .86, .22]);
-  drawGpuBuffer(geometry.edges, graph.LINES, [.59, .62, .68, .065]);
-  drawGpuBuffer(geometry.nodes, graph.POINTS, [.72, .88, .92, .46], Math.max(1.75, graphView.zoom * 1.75));
+  renderLayerLabels(layout, width, height);
 
-  graph.blendFunc(graph.SRC_ALPHA, graph.ONE);
-  const now = performance.now();
-  for (let i = activationTrails.length - 1; i >= 0; i--) {
-    const trail = activationTrails[i];
-    const age = now - trail.createdAt;
-    const life = 1 - age / PATH_FADE_MS;
-    if (life <= 0) {
-      activationTrails.splice(i, 1);
-      continue;
+  const geometry = ensureGpuGeometry(layout);
+  drawGpuBuffer(geometry.firstPlane, graph.LINES, [.2, 1, .45, .35]);
+  drawGpuBuffer(geometry.middlePlanes, graph.LINES, [.45, .78, .86, .22]);
+  drawGpuBuffer(geometry.lastPlane, graph.LINES, [1, .25, .25, .35]);
+  // graph.lineWidth(0.5);
+  drawGpuBuffer(geometry.edges, graph.TRIANGLES, [.48, .54, .63, .025]);
+  drawGpuBuffer(geometry.nodes, graph.POINTS, [.72, .88, .92, .34], Math.max(1.75, graphView.zoom * 1.75));
+  if (graphHoverNodeId) {
+    const hovered = layout.positions.get(graphHoverNodeId);
+    if (hovered) {
+      const point = projectGraphPoint(hovered, width, height);
+      drawTransient([point.x, point.y], graph.POINTS, [.4, .95, 1, .95], Math.max(7, graphView.zoom * 2.5));
     }
-    if (!trail.activeEdges?.length) trail.activeEdges = buildActiveEdges(trail.channels);
-    const reveal = Math.min(1, age / 120);
+  }
+
+  const selectedToken = tokenSnapshots[selectedTokenIndex];
+  if (selectedToken) {
+    if (!selectedToken.activeEdges) selectedToken.activeEdges = buildActiveEdges(selectedToken.channels);
+    if (!selectedToken.activeNodeIds) selectedToken.activeNodeIds = buildActiveNodeIds(selectedToken.activeEdges);
     const lines = [];
-    const particles = [];
-    trail.activeEdges.forEach((edge, edgeIndex) => {
-      if (edge.targetLayer / Math.max(1, layout.layerCount - 1) > reveal) return;
+    selectedToken.activeEdges.forEach((edge) => {
       const source = layout.positions.get(edge.source);
       const target = layout.positions.get(edge.target);
       if (!source || !target) return;
-      lines.push(source.x, source.y, target.x, target.y);
-      if (edgeIndex < 50) {
-        const progress = (age / 520 + edgeIndex * .071) % 1;
-        particles.push(
-          source.x + (target.x - source.x) * progress,
-          source.y + (target.y - source.y) * progress,
-        );
-      }
+      const projectedSource = projectGraphPoint(source, width, height);
+      const projectedTarget = projectGraphPoint(target, width, height);
+      appendThickLine(lines, projectedSource, projectedTarget, ACTIVE_EDGE_WIDTH);
     });
-    const [red, green, blue] = hslToRgb(trail.hue);
-    drawTransient(
-      lines,
-      graph.LINES,
-      [red, green, blue, life * life],
-    );
-    drawTransient(
-      particles,
-      graph.POINTS,
-      [red, green, blue, life],
-      (1.5 + life * 2) * Math.sqrt(graphView.zoom),
-    );
+    const activeNodes = [];
+    selectedToken.activeNodeIds.forEach((nodeId) => {
+      const node = layout.positions.get(nodeId);
+      if (!node) return;
+      const projected = projectGraphPoint(node, width, height);
+      activeNodes.push(projected.x, projected.y);
+    });
+    const [red, green, blue] = hslToRgb(selectedToken.hue);
+    graph.blendFunc(graph.SRC_ALPHA, graph.ONE_MINUS_SRC_ALPHA);
+    drawTransient(lines, graph.TRIANGLES, [red, green, blue, .58]);
+    drawTransient(activeNodes, graph.POINTS, [red, green, blue, .98], Math.max(6, graphView.zoom * 2.5));
   }
 }
 function drawKV() {
@@ -371,7 +468,7 @@ function drawKV() {
 }
 let lastFrameAt = 0;
 function animate(now = 0) {
-  if ((renderDirty || activationTrails.length) && now - lastFrameAt >= 1000 / 30) {
+  if (renderDirty && now - lastFrameAt >= 1000 / 30) {
     lastFrameAt = now;
     frame += 1;
     drawGraph();
@@ -388,8 +485,10 @@ const demoTopK = [
   { token: "None Yet", prob: .43}, 
   { token: "None Yet", prob: .43}, 
 ];
-current_repetition_penalty = 0.9;
-current_temperature = 0.65;
+current_repetition_penalty = document.getElementById("repetition").value;
+current_temperature = document.getElementById("temperature").value;
+console.log(`Current Repitition: ${current_repetition_penalty}`);
+console.log(`Current Temperature: ${current_temperature}`);
 document.getElementById("temperature").addEventListener("change", function() {
   let temperature = document.getElementById("temperature").value;
   document.getElementById("temperature_val").textContent = `${temperature}`;
@@ -426,22 +525,45 @@ function updateHUD(data) {
     const channels = path.layers.map((layer) =>
       (layer.channels || []).map((channel) => Number(channel.activation))
     );
+    console.log(channels);
     // Only generation events pulse and fade; the initial fetch establishes the baseline.
     if (path.token !== null && path.token !== undefined && channels.some((layer) => layer.length)) {
-      activationTrails.push({
+      const snapshot = {
         token: path.token,
+        tokenId: path.token_id,
+        sequenceLength: path.sequence_length,
         activations: [...activations],
         channels,
         activeEdges: null,
+        activeNodeIds: null,
         hue: [112, 154, 184, 276, 318, 48][
           [...String(path.token)].reduce((sum, char) => sum + char.codePointAt(0), 0) % 6
         ],
         createdAt: performance.now()
-      });
-      if (activationTrails.length > 7) activationTrails.shift();
+      };
+      tokenSnapshots.push(snapshot);
+      if (tokenSnapshots.length > MAX_TOKEN_SNAPSHOTS) tokenSnapshots.shift();
+      if (followLatestToken || selectedTokenIndex < 0) selectedTokenIndex = tokenSnapshots.length - 1;
+      updateTokenNavigator();
     }
   } else if (data.activations) {
     activations = data.activations.map(Number);
+  }
+  if (!path && data.backend === "gguf" && data.token !== undefined) {
+    tokenSnapshots.push({
+      token: data.token,
+      tokenId: data.token_id,
+      sequenceLength: data.sequence_length,
+      activations: [],
+      channels: [],
+      activeEdges: [],
+      activeNodeIds: new Set(),
+      hue: 184,
+      createdAt: performance.now(),
+    });
+    if (tokenSnapshots.length > MAX_TOKEN_SNAPSHOTS) tokenSnapshots.shift();
+    if (followLatestToken || selectedTokenIndex < 0) selectedTokenIndex = tokenSnapshots.length - 1;
+    updateTokenNavigator();
   }
   if (data.top_k) renderTopK(data.top_k);
   if (data.kv_cache) {
@@ -489,6 +611,15 @@ async function fetchWeightTopology() {
     const response = await fetch("/WeightPathwayTopology");
     if (!response.ok) throw new Error(`weight endpoint returned ${response.status}`);
     weightTopology = await response.json();
+    nodeWeightIndex = new Map(weightTopology.nodes.map((node) => [node.id, []]));
+    weightTopology.edges.forEach((edge) => {
+      nodeWeightIndex.get(edge.source)?.push({
+        direction: "out", peer: edge.target, strength: Number(edge.strength),
+      });
+      nodeWeightIndex.get(edge.target)?.push({
+        direction: "in", peer: edge.source, strength: Number(edge.strength),
+      });
+    });
     layoutCache = null;
     gpuGeometry = null;
     renderDirty = true;
@@ -611,16 +742,176 @@ kvCanvas.addEventListener("dblclick", () => {
 });
 
 let graphDrag = null;
-graphCanvas.title = "Drag to pan · scroll to zoom · double-click to reset";
+let graphHoverNodeId = null;
+const graphTooltip = $("#graph-tooltip");
+const tokenPrevButton = $("#token-prev");
+const tokenNextButton = $("#token-next");
+const tokenCurrentButton = $("#token-current");
+graphCanvas.title = "Drag to orbit · Shift/right-drag to pan · scroll to zoom · hover nodes to inspect";
+
+function displayToken(token) {
+  const visible = String(token).replace(/ /g, "·").replace(/\n/g, "↵").replace(/\t/g, "⇥");
+  return visible || "∅";
+}
+
+function updateTokenNavigator() {
+  const snapshot = tokenSnapshots[selectedTokenIndex];
+  const hasPrevious = selectedTokenIndex > 0;
+  const hasNext = selectedTokenIndex >= 0 && selectedTokenIndex < tokenSnapshots.length - 1;
+  tokenPrevButton.disabled = !hasPrevious;
+  tokenNextButton.disabled = !hasNext;
+  tokenPrevButton.classList.toggle("opacity-30", !hasPrevious);
+  tokenNextButton.classList.toggle("opacity-30", !hasNext);
+  if (!snapshot) {
+    tokenCurrentButton.textContent = "NO TOKENS";
+    tokenCurrentButton.title = "Generate text to capture token activation snapshots";
+    return;
+  }
+  const live = selectedTokenIndex === tokenSnapshots.length - 1 && followLatestToken;
+  tokenCurrentButton.textContent = `${live ? "LIVE · " : ""}${selectedTokenIndex + 1}/${tokenSnapshots.length} · ${displayToken(snapshot.token)}`;
+  tokenCurrentButton.title = `Token ID ${snapshot.tokenId} · sequence position ${snapshot.sequenceLength}`;
+}
+
+function selectToken(index, followLatest = false) {
+  if (!tokenSnapshots.length) return;
+  selectedTokenIndex = Math.max(0, Math.min(tokenSnapshots.length - 1, index));
+  followLatestToken = followLatest;
+  updateTokenNavigator();
+  graphTooltip.classList.add("hidden");
+  graphHoverNodeId = null;
+  renderDirty = true;
+}
+
+tokenPrevButton.addEventListener("click", () => selectToken(selectedTokenIndex - 1));
+tokenNextButton.addEventListener("click", () => selectToken(selectedTokenIndex + 1));
+tokenCurrentButton.addEventListener("click", () => selectToken(tokenSnapshots.length - 1, true));
+
+function drawNodeWeightChart(connections) {
+  const canvas = graphTooltip.querySelector("canvas");
+  if (!canvas) return;
+  const width = 264, height = 112;
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  canvas.width = width * dpr;
+  canvas.height = height * dpr;
+  const context = canvas.getContext("2d");
+  context.scale(dpr, dpr);
+  context.clearRect(0, 0, width, height);
+  const shown = connections.slice(0, 10);
+  const gap = 3;
+  const rowHeight = (height - gap * Math.max(0, shown.length - 1)) / Math.max(1, shown.length);
+  shown.forEach((connection, index) => {
+    const y = index * (rowHeight + gap);
+    context.fillStyle = "rgba(51, 65, 85, .28)";
+    context.fillRect(0, y, width, rowHeight);
+    const gradient = context.createLinearGradient(0, 0, width, 0);
+    if (connection.direction === "in") {
+      gradient.addColorStop(0, "rgba(34, 211, 238, .35)");
+      gradient.addColorStop(1, "rgba(103, 232, 249, .9)");
+    } else {
+      gradient.addColorStop(0, "rgba(139, 92, 246, .35)");
+      gradient.addColorStop(1, "rgba(196, 181, 253, .9)");
+    }
+    context.fillStyle = gradient;
+    context.fillRect(0, y, Math.max(2, width * connection.strength), rowHeight);
+    context.font = "7px ui-monospace, SFMono-Regular, Menlo, monospace";
+    context.textBaseline = "middle";
+    context.fillStyle = "rgba(241, 245, 249, .92)";
+    const direction = connection.direction === "in" ? "←" : "→";
+    context.fillText(`${direction} ${connection.peer}`, 4, y + rowHeight / 2);
+    context.textAlign = "right";
+    context.fillText(connection.strength.toFixed(4), width - 4, y + rowHeight / 2);
+    context.textAlign = "left";
+  });
+}
+
+function inspectGraphNode(event) {
+  if (!layoutCache || graphDrag || !weightTopology) {
+    graphTooltip.classList.add("hidden");
+    return;
+  }
+  const rect = graphCanvas.getBoundingClientRect();
+  const pointerX = event.clientX - rect.left;
+  const pointerY = event.clientY - rect.top;
+  const hitRadius = Math.max(9, graphView.zoom * 2.2);
+  let nearest = null;
+  layoutCache.positions.forEach((node) => {
+    const point = graphScreenPoint(node, rect.width, rect.height);
+    const distance = Math.hypot(point.x - pointerX, point.y - pointerY);
+    if (distance <= hitRadius && (!nearest || distance < nearest.distance ||
+      (Math.abs(distance - nearest.distance) < 1 && point.depth > nearest.point.depth))) {
+      nearest = { node, point, distance };
+    }
+  });
+  const nextNodeId = nearest?.node.id || null;
+  if (graphHoverNodeId !== nextNodeId) {
+    graphHoverNodeId = nextNodeId;
+    renderDirty = true;
+  }
+  if (!nearest) {
+    graphTooltip.classList.add("hidden");
+    return;
+  }
+  const connections = [...(nodeWeightIndex.get(nearest.node.id) || [])]
+    .sort((a, b) => b.strength - a.strength);
+  const incoming = connections.filter((connection) => connection.direction === "in").length;
+  const outgoing = connections.length - incoming;
+  const nodeDescriptor = nearest.node.kind === "output"
+    ? "LM HEAD PROJECTION"
+    : `Feature ${Number(nearest.node.feature_index).toLocaleString()}`;
+  const nodeLocation = nearest.node.kind === "output"
+    ? "OUTPUT LAYER"
+    : `LAYER ${nearest.node.layer}<br>CHANNEL ${nearest.node.channel}`;
+  graphTooltip.innerHTML = `
+    <div class="flex items-start justify-between gap-4">
+      <div><div class="text-cyan-300">${escapeHTML(nearest.node.id)}</div>
+      <div class="text-slate-500">${nodeDescriptor}</div></div>
+      <div class="text-right text-slate-500">${nodeLocation}</div>
+    </div>
+    <div class="mt-2 flex gap-3 text-[9px] uppercase tracking-wider">
+      <span class="text-cyan-300">${incoming} incoming</span>
+      <span class="text-violet-300">${outgoing} outgoing</span>
+    </div>
+    <canvas class="mt-2 block h-28 w-full" aria-label="Strongest normalized weight magnitudes"></canvas>
+    <div class="mt-1 flex justify-between text-[8px] uppercase tracking-wider text-slate-600">
+      <span>0 magnitude</span><span>Strongest sampled · 1</span>
+    </div>`;
+  drawNodeWeightChart(connections);
+  const panelRect = $("#panel-weights").getBoundingClientRect();
+  const tooltipWidth = 288;
+  graphTooltip.style.left = `${Math.max(10, Math.min(panelRect.width - tooltipWidth - 10,
+    event.clientX - panelRect.left + 14))}px`;
+  graphTooltip.style.top = `${Math.max(72, Math.min(panelRect.height - 194,
+    event.clientY - panelRect.top + 14))}px`;
+  graphTooltip.classList.remove("hidden");
+}
+
 graphCanvas.addEventListener("pointerdown", (event) => {
-  graphDrag = { id: event.pointerId, x: event.clientX, y: event.clientY };
+  if (event.button !== 0 && event.button !== 2) return;
+  event.preventDefault();
+  graphTooltip.classList.add("hidden");
+  graphHoverNodeId = null;
+  graphDrag = {
+    id: event.pointerId,
+    x: event.clientX,
+    y: event.clientY,
+    mode: event.shiftKey || event.button === 2 ? "pan" : "orbit",
+  };
   graphCanvas.setPointerCapture(event.pointerId);
   graphCanvas.style.cursor = "grabbing";
 });
 graphCanvas.addEventListener("pointermove", (event) => {
-  if (!graphDrag || graphDrag.id !== event.pointerId) return;
-  graphView.panX += event.clientX - graphDrag.x;
-  graphView.panY += event.clientY - graphDrag.y;
+  if (!graphDrag || graphDrag.id !== event.pointerId) {
+    inspectGraphNode(event);
+    return;
+  }
+  if (graphDrag.mode === "pan") {
+    graphView.panX += event.clientX - graphDrag.x;
+    graphView.panY += event.clientY - graphDrag.y;
+  } else {
+    graphView.yaw += (event.clientX - graphDrag.x) * .008;
+    graphView.pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2,
+      graphView.pitch + (event.clientY - graphDrag.y) * .008));
+  }
   graphDrag.x = event.clientX;
   graphDrag.y = event.clientY;
   renderDirty = true;
@@ -632,13 +923,21 @@ function stopGraphDrag(event) {
 }
 graphCanvas.addEventListener("pointerup", stopGraphDrag);
 graphCanvas.addEventListener("pointercancel", stopGraphDrag);
+graphCanvas.addEventListener("contextmenu", (event) => event.preventDefault());
+graphCanvas.addEventListener("pointerleave", () => {
+  graphHoverNodeId = null;
+  graphTooltip.classList.add("hidden");
+  renderDirty = true;
+});
 graphCanvas.addEventListener("wheel", (event) => {
   event.preventDefault();
+  graphTooltip.classList.add("hidden");
+  graphHoverNodeId = null;
   const rect = graphCanvas.getBoundingClientRect();
   const cursorX = event.clientX - rect.left;
   const cursorY = event.clientY - rect.top;
   const oldZoom = graphView.zoom;
-  const nextZoom = Math.min(8, Math.max(.35, oldZoom * Math.exp(-event.deltaY * .0015)));
+  const nextZoom = Math.min(20, Math.max(.2, oldZoom * Math.exp(-event.deltaY * .0015)));
   const centerX = rect.width / 2;
   const centerY = rect.height / 2;
   const worldX = (cursorX - centerX - graphView.panX) / oldZoom + centerX;
@@ -648,22 +947,24 @@ graphCanvas.addEventListener("wheel", (event) => {
   graphView.panY = cursorY - centerY - (worldY - centerY) * nextZoom;
   renderDirty = true;
 }, { passive: false });
-graphCanvas.addEventListener("dblclick", () => {
+function resetGraphView() {
   graphView.zoom = 1;
   graphView.panX = 0;
   graphView.panY = 0;
+  graphView.yaw = -.62;
+  graphView.pitch = -.28;
   renderDirty = true;
-});
+}
+graphCanvas.addEventListener("dblclick", resetGraphView);
+$("#graph-reset").addEventListener("click", resetGraphView);
 
 window.addEventListener("resize", () => {
-  sizeRain();
   layoutCache = null;
   renderDirty = true;
 });
 window.addEventListener("DOMContentLoaded", function () {
 
-sizeRain();
-drawRain();
+
 renderTopK(demoTopK);
 fetchWeightTopology();
 fetchAllLayerActivations();

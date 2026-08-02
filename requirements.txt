@@ -1,0 +1,6 @@
+
+accelerate>=1.14.0
+fastapi>=0.140.13
+torch>=2.13.0
+transformers>=5.14.1
+uvicorn>=0.51.0

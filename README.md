@@ -7,7 +7,7 @@ probabilities, KV-cache growth, layer activations, sampled weight pathways, and
 per-token latency.
 
 The default model is
-[`Qwen/Qwen2.5-1.5B-Instruct`](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct).
+[`Qwen/Qwen3.5-0.8B`](https://huggingface.co/Qwen/Qwen3.5-0.8B).
 No hosted inference API is required.
 
 ## Features
@@ -67,13 +67,13 @@ TelemetryHUD reads these environment variables at startup:
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `TELEMETRY_MODEL_ID` | `Qwen/Qwen2.5-1.5B-Instruct` | Hugging Face model ID or local model path |
+| `TELEMETRY_MODEL_ID` | `Qwen/Qwen3.5-0.8B` | Hugging Face model ID or local model path |
 | `TELEMETRY_MAX_CONTEXT_TOKENS` | `8192` | Maximum context capacity, capped by the model's own limit |
 
 For example:
 
 ```bash
-TELEMETRY_MODEL_ID=Qwen/Qwen2.5-3B-Instruct \
+TELEMETRY_MODEL_ID=Qwen/Qwen3.5-0.8B \
 TELEMETRY_MAX_CONTEXT_TOKENS=4096 \
 uv run python main.py
 ```
