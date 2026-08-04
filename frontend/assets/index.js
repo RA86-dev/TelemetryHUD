@@ -627,7 +627,7 @@ async function fetchWeightTopology() {
     const edgeCount = weightTopology.edges.length.toLocaleString();
     $("#topology-stat").textContent = `${nodeCount} NODES // ${edgeCount} WEIGHT PATHS`;
   } catch (error) {
-    $("#topology-stat").textContent = "ACTIVATION PATH // LOCAL";
+    $("#topology-stat").textContent = "Could not activate";
     console.info("Weight topology unavailable:", error.message);
   }
 }

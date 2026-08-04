@@ -6,8 +6,6 @@ import queue
 import time
 from threading import Thread
 from pathlib import Path
-
-# Avoid multiprocessing loader workers (and their semaphore resources) on macOS.
 os.environ.setdefault("HF_ENABLE_PARALLEL_LOADING", "false")
 
 import torch
@@ -111,7 +109,6 @@ def prepare_chat_inputs(messages):
         )
         if inputs["input_ids"].shape[1] <= prompt_budget or len(messages) <= 2:
             return inputs.to(device)
-        # Keep the system prompt and discard the oldest complete user/assistant turn.
         del messages[1:3]
 
 

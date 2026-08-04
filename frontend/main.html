@@ -55,7 +55,6 @@
           <div class="flex min-w-0 flex-col justify-center border-r border-white/[.06] px-2 sm:px-4"><span class="text-[8px] uppercase tracking-[.1em] text-slate-600 sm:text-[9px] sm:tracking-[.14em]">Memory</span><b id="stat-vram" class="mt-1 truncate font-mono text-[10px] font-medium text-slate-200 sm:text-xs">0 MB</b></div>
           <div class="flex min-w-0 flex-col justify-center border-r border-white/[.06] px-2 sm:px-4"><span class="text-[8px] uppercase tracking-[.1em] text-slate-600 sm:text-[9px] sm:tracking-[.14em]">Context</span><b id="stat-tokens" class="mt-1 truncate font-mono text-[10px] font-medium text-slate-200 sm:text-xs">0 TK</b></div>
           <div class="flex min-w-0 flex-col justify-center border-r border-white/[.06] px-2 sm:px-4"><span class="text-[8px] uppercase tracking-[.1em] text-slate-600 sm:text-[9px] sm:tracking-[.14em]">Latency</span><b id="stat-latency" class="mt-1 truncate font-mono text-[10px] font-medium text-slate-200 sm:text-xs">— MS</b></div>
-          <div class="flex min-w-0 flex-col justify-center px-2 sm:px-4"><span class="text-[8px] uppercase tracking-[.1em] text-slate-600 sm:text-[9px] sm:tracking-[.14em]">Entropy</span><b id="stat-entropy" class="mt-1 truncate font-mono text-[10px] font-medium text-slate-200 sm:text-xs">—</b></div>
         </div>
       </section>
 
@@ -134,9 +133,7 @@
           </div>
           <span class="hidden items-center gap-1.5 font-mono text-[9px] uppercase tracking-[.14em] text-slate-600 sm:flex"><span class="h-1.5 w-1.5 rounded-full bg-cyan-300"></span>Online</span>
         </div>
-        <div id="chat-output" class="min-h-[150px] flex-1 overflow-y-auto whitespace-pre-wrap px-5 py-4 font-mono text-xs leading-6 text-slate-300 [scrollbar-color:rgba(148,163,184,.2)_transparent]"><span class="text-slate-600">Runtime initialized.
-
-</span><span class="text-cyan-300">Ask the model anything.</span></div>
+        <div id="chat-output" class="min-h-[150px] flex-1 overflow-y-auto whitespace-pre-wrap px-5 py-4 font-mono text-xs leading-6 text-slate-300 [scrollbar-color:rgba(148,163,184,.2)_transparent]">
         <div class="m-3 mt-0 flex h-[52px] shrink-0 items-center gap-2 rounded-2xl border border-white/[.08] bg-black/20 p-1.5 pl-4 shadow-[inset_0_1px_rgba(255,255,255,.025)] focus-within:border-cyan-300/25 focus-within:ring-4 focus-within:ring-cyan-300/[.04]">
           <svg viewBox="0 0 24 24" aria-hidden="true" class="h-4 w-4 shrink-0 fill-none stroke-slate-600" stroke-width="1.5"><path d="m5 12 14-7-4 14-3-6-7-1Z"/><path d="m12 13 7-8"/></svg>
           <input type="text" id="prompt-input" autocomplete="off" aria-label="Message" placeholder="Message the model…" class="min-w-0 flex-1 border-0 bg-transparent text-xs text-slate-200 caret-cyan-300 outline-none placeholder:text-slate-600">
@@ -144,11 +141,6 @@
         </div>
       </section>
     </div>
-
-    <footer class="mt-5 flex items-center justify-between px-1 text-[9px] uppercase tracking-[.14em] text-slate-700 lg:hidden">
-      <span>Telemetry HUD · Local inference</span>
-      <span class="font-mono">v0.2.0</span>
-    </footer>
   </main>
   <script src="/assets/index.js"></script>
 </body>
